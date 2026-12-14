@@ -37,25 +37,31 @@ class BootScene extends Phaser.Scene {
     this.scene.start('MenuScene');
   }
 
-  createAnimations() {
-    if (this.textures.exists('golfer')) {
-      const columns = Math.floor(this.textures.get('golfer').getSourceImage().width / 48);
-      const totalFrames = this.textures.get('golfer').frameTotal - 1; // minus Phaser's '__BASE' frame
-      for (const [name, anim] of Object.entries(GOLFER_ANIMS)) {
-        const first = anim.row * columns + (anim.startFrame || 0);
-        const last = first + anim.frames - 1;
-        if (last >= totalFrames) {
-          console.warn(`golfer.png has no frames for "${name}" yet (row ${anim.row + 1})`);
-          continue;
-        }
-        this.anims.create({
-          key: `golfer-${name}`,
-          frames: this.anims.generateFrameNumbers('golfer', { start: first, end: last }),
-          frameRate: anim.fps,
-          repeat: anim.loop ? -1 : 0,
-        });
+  // Makes animations "<key>-<name>" from a sprite sheet with one animation per row.
+  createSheetAnims(key, frameWidth, anims) {
+    if (!this.textures.exists(key)) return;
+    const texture = this.textures.get(key);
+    const columns = Math.floor(texture.getSourceImage().width / frameWidth);
+    const totalFrames = texture.frameTotal - 1; // minus Phaser's '__BASE' frame
+    for (const [name, anim] of Object.entries(anims)) {
+      const first = anim.row * columns + (anim.startFrame || 0);
+      const last = first + anim.frames - 1;
+      if (last >= totalFrames) {
+        console.warn(`${key}.png has no frames for "${name}" yet (row ${anim.row + 1})`);
+        continue;
       }
+      this.anims.create({
+        key: `${key}-${name}`,
+        frames: this.anims.generateFrameNumbers(key, { start: first, end: last }),
+        frameRate: anim.fps,
+        repeat: anim.loop ? -1 : 0,
+      });
     }
+  }
+
+  createAnimations() {
+    this.createSheetAnims('golfer', 48, GOLFER_ANIMS);
+    this.createSheetAnims('buggy', 64, BUGGY_ANIMS);
     if (this.textures.exists('flag')) {
       const frames = Math.min(FLAG_ANIM.frames, this.textures.get('flag').frameTotal - 1);
       this.anims.create({

@@ -1,6 +1,6 @@
 # Golf Platformer
 
-A 2D browser platformer where you run and jump to your golf ball and line up the next shot. Fewer strokes means a better score.
+A 2D browser platformer where you drive a golf buggy to your golf ball and line up the next shot. Fewer strokes means a better score.
 
 ## Play it
 
@@ -14,9 +14,9 @@ Keyboard and mouse, a controller, and touch screens all work. The hints at the b
 
 | Action | Keyboard / mouse | Controller | Touch |
 | --- | --- | --- | --- |
-| Run | A / D or ← / → | Left stick or d-pad | ◀ ▶ buttons |
+| Drive (hops into the buggy) | A / D or ← / → | Left stick or d-pad | ◀ ▶ buttons |
 | Jump | Space, W or ↑ | A (Cross) | JUMP button |
-| Line up a shot (next to the ball) | E | X or Y (Square or Triangle) | |
+| Hop out and line up a shot (next to the ball) | E | X or Y (Square or Triangle) | |
 | Aim | ← / → while lined up | Point the left stick | |
 | Swing | Hold Space for the power meter, let go to hit | Hold A, let go to hit | |
 | Stop lining up | E or Esc | B (Circle) | |

@@ -10,6 +10,13 @@ const PER_FRAME = 1 / 60;
 // Collision groups: the golfer and the ball both hit the level, but never each other.
 const CATEGORY = { level: 0x0001, player: 0x0002, ball: 0x0004 };
 
+// The golfer's physics body changes size when they get in or out of the buggy.
+// h is the height: the body's bottom always stays on the ground when it swaps.
+const PLAYER_BODIES = {
+  foot: { w: 20, h: 30, chamfer: 6 },
+  buggy: { w: 44, h: 22, chamfer: 8 },
+};
+
 // Slope shapes, as corner points inside one 32x32 tile (0,0 is the top-left corner).
 const SLOPES = {
   up45:      [[0, 32], [32, 32], [32, 0]],            // rises to the right, 45°
@@ -23,14 +30,16 @@ const SLOPES = {
 // Tweak these numbers to change how the game feels.
 const TUNING = {
   gravity: 900,           // pixels per second, each second (set in main.js as 0.9)
-  playerSpeed: 220,       // run speed, pixels per second
-  playerJump: 460,        // jump strength
+  buggySpeed: 300,        // golf buggy driving speed, pixels per second
+  buggyJump: 440,         // buggy hop strength
+  hopSeconds: 0.35,       // how long hopping in or out of the buggy takes
   ballRadius: 7,
   ballBounce: 0.45,       // 0 = no bounce, 1 = bounces forever
   rollKeepPerSecond: 0.4, // share of rolling speed kept after one second on the ground
   rollBrake: 220,         // extra slow-down while rolling, pixels per second each second
   maxShotPower: 950,      // ball speed for a full-power shot
-  reach: 46,              // how close the player must be to hit the ball
+  reach: 46,              // how close the golfer must be to hit the ball (on foot)
+  buggyReach: 64,         // how close the buggy must be to hop out and play the ball
   aimTurnSpeed: 1.6,      // radians per second when aiming with the keyboard
   meterSeconds: 1.4,      // time for the power meter to go from empty to full
   dragForFullPower: 220,  // pixels to pull back the mouse for a full-power shot
@@ -230,46 +239,177 @@ class GameScene extends Phaser.Scene {
 
   createPlayer() {
     const start = this.playerStart;
-    // The golfer's body is a 20x30 box with rounded corners, so it slides over bumps and up ramps.
-    const bodyOptions = {
-      shape: { type: 'rectangle', width: 20, height: 30 },
-      chamfer: { radius: 6 },
-      friction: 0,
-      frictionAir: 0,
-      collisionFilter: { category: CATEGORY.player, mask: CATEGORY.level },
-    };
-    if (this.textures.exists('golfer')) {
-      // 48x48 frames, feet on the bottom row: the body's centre is 15 pixels above the feet.
-      this.player = this.add.sprite(start.x, start.y, 'golfer', 0);
-      this.matter.add.gameObject(this.player, bodyOptions);
-      this.player.setOrigin(0.5, (48 - 15) / 48);
-    } else {
-      this.player = this.add.rectangle(start.x, start.y, 20, 30, COLORS.player);
-      this.matter.add.gameObject(this.player, bodyOptions);
-    }
-    this.player.setFixedRotation(); // never tip over
-    this.player.setDepth(5);
+    // The physics body is an invisible box. The golfer and buggy you see are drawn on top of it.
+    this.player = this.add.rectangle(start.x, start.y, 20, 30, 0x000000, 0);
+    this.matter.add.gameObject(this.player, {});
+    this.mode = 'foot'; // 'foot', 'buggy', 'hopIn' (getting in) or 'hopOut' (getting out)
+    this.facing = 1;    // 1 = right, -1 = left
+    const bottom = start.y + TILE / 2;
+    this.setPlayerBody('foot', start.x, bottom);
+    this.parkedBuggy = { x: start.x - 32, bottom }; // the empty buggy waits here while you're on foot
+    this.createGolferView();
+    this.createBuggyView();
     this.lastSafeSpot = { x: this.player.x, y: this.player.y };
   }
 
-  // Picks the golfer's animation. Does nothing for the grey box.
-  animatePlayer(dt) {
-    if (!this.player.anims) return;
-    const velocity = this.player.body.velocity;
-    const moving = Math.abs(velocity.x) > 0.2;
-    if (this.state === 'address' || this.drag) this.player.setFlipX(this.ball.x < this.player.x);
-    else if (moving) this.player.setFlipX(velocity.x < 0);
+  setPlayerBody(kind, x, bottom) {
+    const size = PLAYER_BODIES[kind];
+    this.player.setBody({ type: 'rectangle', width: size.w, height: size.h }, {
+      chamfer: { radius: size.chamfer }, // rounded corners slide over bumps and up ramps
+      friction: 0,
+      frictionAir: 0,
+      collisionFilter: { category: CATEGORY.player, mask: CATEGORY.level },
+    });
+    this.player.setFixedRotation(); // never tip over
+    this.player.setPosition(x, bottom - size.h / 2);
+    this.player.setVelocity(0, 0);
+    this.bodyKind = kind;
+  }
 
+  playerBottom() {
+    return this.player.body.position.y + PLAYER_BODIES[this.bodyKind].h / 2;
+  }
+
+  createGolferView() {
+    if (this.textures.exists('golfer')) {
+      this.golferView = this.add.sprite(0, 0, 'golfer', 0).setOrigin(0.5, 1); // feet on the bottom of the frame
+    } else {
+      this.golferView = this.add.rectangle(0, 0, 20, 30, COLORS.player).setOrigin(0.5, 1);
+    }
+    this.golferView.setDepth(5);
+  }
+
+  createBuggyView() {
+    if (this.textures.exists('buggy')) {
+      this.buggyView = this.add.sprite(0, 0, 'buggy', 0).setOrigin(0.5, 1);
+    } else {
+      // Grey box buggy: wheels, a body, a roof on two posts, and a driver who shows when you're in it.
+      const wheel = (x) => this.add.circle(x, -6, 6, 0x333333);
+      this.driver = this.add.rectangle(-2, -20, 12, 16, COLORS.player);
+      this.buggyView = this.add.container(0, 0, [
+        this.driver,
+        this.add.rectangle(0, -12, 44, 14, 0xf4f4f4).setStrokeStyle(2, 0x999999),
+        this.add.rectangle(-16, -26, 3, 18, 0x999999),
+        this.add.rectangle(12, -26, 3, 18, 0x999999),
+        this.add.rectangle(-2, -36, 38, 5, 0x3a8f4a),
+        wheel(-13),
+        wheel(13),
+      ]);
+    }
+    this.buggyView.setDepth(4);
+  }
+
+  // Getting into the buggy: the golfer hops into the parked buggy, then you drive.
+  startHopIn() {
+    this.mode = 'hopIn';
+    this.hop = {
+      time: 0,
+      from: { x: this.player.body.position.x, y: this.playerBottom() },
+      to: { x: this.parkedBuggy.x, y: this.parkedBuggy.bottom },
+      done: () => {
+        this.setPlayerBody('buggy', this.parkedBuggy.x, this.parkedBuggy.bottom);
+        this.mode = 'buggy';
+      },
+    };
+    this.sfx.play('jump');
+    this.playBuggyAnim('hop', false);
+  }
+
+  // Getting out next to the ball. `then` runs once the golfer is standing.
+  startHopOut(then) {
+    const x = this.player.body.position.x;
+    const bottom = this.playerBottom();
+    this.facing = this.ball.x >= x ? 1 : -1;
+    this.parkedBuggy = { x, bottom };
+    const spot = { x: x + this.facing * 26, y: bottom };
+    this.setPlayerBody('foot', spot.x, spot.y);
+    this.mode = 'hopOut';
+    this.hop = {
+      time: 0,
+      from: { x, y: bottom },
+      to: spot,
+      done: () => {
+        this.mode = 'foot';
+        if (then) then();
+      },
+    };
+    this.sfx.play('jump');
+    this.playBuggyAnim('hop', true);
+  }
+
+  updateHop(dt) {
+    if (!this.hop) return;
+    this.player.setVelocityX(0);
+    this.hop.time += dt;
+    if (this.hop.time >= TUNING.hopSeconds) {
+      const done = this.hop.done;
+      this.hop = null;
+      done();
+    }
+  }
+
+  playBuggyAnim(name, backwards) {
+    const key = `buggy-${name}`;
+    if (!this.buggyView.anims || !this.anims.exists(key)) return;
+    if (backwards) this.buggyView.playReverse(key, true);
+    else this.buggyView.play(key, true);
+  }
+
+  // Moves the golfer and buggy pictures to match the physics body, and picks their animations.
+  animatePlayer(dt) {
+    const pos = this.player.body.position;
+    const bottom = this.playerBottom();
+    const v = this.player.body.velocity;
+    const moving = Math.abs(v.x) > 0.2;
     this.swingTimer = Math.max(0, this.swingTimer - dt);
+    const hasBuggyArt = !!this.buggyView.anims;
+    const hopping = this.mode === 'hopIn' || this.mode === 'hopOut';
+
+    // Where the buggy is drawn.
+    if (this.mode === 'buggy') {
+      if (moving) this.facing = v.x < 0 ? -1 : 1;
+      this.buggyView.setPosition(pos.x, bottom);
+    } else {
+      this.buggyView.setPosition(this.parkedBuggy.x, this.parkedBuggy.bottom);
+    }
+    if (hasBuggyArt) this.buggyView.setFlipX(this.facing < 0);
+    else this.buggyView.setScale(this.facing, 1);
+    if (this.driver) this.driver.setVisible(this.mode === 'buggy');
+
+    // Where the golfer is drawn: standing, or partway through a hop (a little arc).
+    if (hopping) {
+      const t = Math.min(this.hop ? this.hop.time / TUNING.hopSeconds : 1, 1);
+      if (this.hop) {
+        this.golferView.setPosition(
+          Phaser.Math.Linear(this.hop.from.x, this.hop.to.x, t),
+          Phaser.Math.Linear(this.hop.from.y, this.hop.to.y, t) - Math.sin(Math.PI * t) * 24,
+        );
+      }
+    } else {
+      this.golferView.setPosition(pos.x, bottom);
+    }
+    // With buggy art, the hop is drawn in the buggy's own animation, so the golfer sprite hides.
+    this.golferView.setVisible(this.mode === 'foot' || (hopping && !hasBuggyArt));
+
+    const aiming = this.state === 'address' || this.drag;
+    const golferFacing = aiming ? (this.ball.x < pos.x ? -1 : 1) : this.facing;
+    if (this.golferView.anims) this.golferView.setFlipX(golferFacing < 0);
+
+    // Animations.
+    if (this.mode === 'buggy') {
+      if (!this.playerOnGround) this.playBuggyAnim('air');
+      else this.playBuggyAnim(moving ? 'drive' : 'idle');
+    } else if (this.mode === 'foot') {
+      this.playBuggyAnim('parked');
+    }
+    if (!this.golferView.anims || this.mode !== 'foot') return;
     let anim = 'idle';
     if (this.state === 'won') anim = 'celebrate';
     else if (this.swingTimer > 0) anim = 'swing';
-    else if (this.state === 'address' || this.drag) anim = 'address';
-    else if (!this.playerOnGround) anim = velocity.y < 0 ? 'jump' : 'fall';
-    else if (moving) anim = 'run';
-
+    else if (aiming) anim = 'address';
+    else if (!this.playerOnGround) anim = 'fall';
     const key = `golfer-${anim}`;
-    if (this.anims.exists(key)) this.player.play(key, true);
+    if (this.anims.exists(key)) this.golferView.play(key, true);
   }
 
   createBall() {
@@ -305,6 +445,7 @@ class GameScene extends Phaser.Scene {
       if (over.some((obj) => obj.isTouchButton)) return; // that touch was on a button
       if (this.drag || this.state === 'won' || !this.canHitBall()) return;
       this.drag = { pointerId: pointer.id, startX: pointer.x, startY: pointer.y, power: 0 };
+      if (this.mode === 'buggy') this.startHopOut(); // hop out while you pull back
     });
 
     this.input.on('pointermove', (pointer) => {
@@ -321,7 +462,17 @@ class GameScene extends Phaser.Scene {
       if (!this.drag || pointer.id !== this.drag.pointerId) return;
       const power = this.drag.power;
       this.drag = null;
-      if (power > 0.05 && this.canHitBall()) this.hitBall(power);
+      if (power <= 0.05) return;
+      if (this.mode === 'hopOut') {
+        // Still climbing out: swing as soon as the golfer is standing.
+        const done = this.hop.done;
+        this.hop.done = () => {
+          done();
+          if (this.canHitBall()) this.hitBall(power);
+        };
+      } else if (this.canHitBall()) {
+        this.hitBall(power);
+      }
     });
   }
 
@@ -366,9 +517,11 @@ class GameScene extends Phaser.Scene {
   }
 
   canHitBall() {
-    const feet = this.player.body.position;
-    const distance = Phaser.Math.Distance.Between(feet.x, feet.y, this.ball.x, this.ball.y);
-    return this.ballResting && distance <= TUNING.reach && this.playerOnGround;
+    if (this.mode === 'hopIn' || this.mode === 'hopOut') return false;
+    const centre = this.player.body.position;
+    const distance = Phaser.Math.Distance.Between(centre.x, centre.y, this.ball.x, this.ball.y);
+    const reach = this.mode === 'buggy' ? TUNING.buggyReach : TUNING.reach;
+    return this.ballResting && distance <= reach && this.playerOnGround;
   }
 
   hitBall(power) {
@@ -406,6 +559,7 @@ class GameScene extends Phaser.Scene {
       return;
     }
 
+    this.updateHop(dt);
     if (this.state === 'address') this.updateAddress(input, dt);
     else this.updateWalking(input);
 
@@ -437,13 +591,23 @@ class GameScene extends Phaser.Scene {
   }
 
   updateWalking(input) {
-    const speed = input.moveX * TUNING.playerSpeed * PER_FRAME;
+    if (this.mode === 'hopIn' || this.mode === 'hopOut') return; // busy hopping
 
+    if (this.mode === 'foot') {
+      this.player.setVelocityX(0);
+      // Any move or jump on foot: hop into the buggy first.
+      if ((input.moveX !== 0 || input.jump) && this.playerOnGround) this.startHopIn();
+      else if (input.lineUp && this.canHitBall()) this.enterAddress();
+      return;
+    }
+
+    // Driving the buggy.
+    const speed = input.moveX * TUNING.buggySpeed * PER_FRAME;
     if (input.jump && this.playerOnGround) {
       this.sfx.play('jump');
-      this.player.setVelocity(speed, -TUNING.playerJump * PER_FRAME);
+      this.player.setVelocity(speed, -TUNING.buggyJump * PER_FRAME);
     } else if (this.playerOnGround) {
-      // Run along the ground, following its slope up or down instead of flying off the top.
+      // Drive along the ground, following its slope up or down instead of flying off the top.
       const n = this.groundNormal;
       this.player.setVelocity(-n.y * speed, n.x * speed);
     } else {
@@ -452,13 +616,15 @@ class GameScene extends Phaser.Scene {
 
     if (this.playerOnGround) this.lastSafeSpot = { x: this.player.x, y: this.player.y };
 
-    // Press E (or X on a controller) next to the ball to line up a shot.
-    if (input.lineUp && this.canHitBall()) {
-      this.state = 'address';
-      this.player.setVelocity(0, 0);
-      const facingRight = this.ball.x >= this.player.x;
-      this.aimAngle = facingRight ? -Math.PI / 4 : (-3 * Math.PI) / 4;
-    }
+    // Press E (or X on a controller) next to the ball: hop out and line up a shot.
+    if (input.lineUp && this.canHitBall()) this.startHopOut(() => this.enterAddress());
+  }
+
+  enterAddress() {
+    if (!this.canHitBall()) return;
+    this.state = 'address';
+    this.player.setVelocity(0, 0);
+    this.aimAngle = this.ball.x >= this.player.x ? -Math.PI / 4 : (-3 * Math.PI) / 4;
   }
 
   updateAddress(input, dt) {
@@ -645,23 +811,24 @@ class GameScene extends Phaser.Scene {
         swing: 'Let go of SPACE to swing!',
         address: '←/→ aim   hold SPACE for power   E to step away',
         ready: 'Press E to line up a shot, or click and drag back to aim with the mouse',
-        walk: 'Run to your ball (A/D or ←/→, jump with SPACE/W/↑)',
+        walk: 'Drive to your ball (A/D or ←/→, jump with SPACE/W/↑)',
       },
       gamepad: {
         swing: 'Let go of A to swing!',
         address: 'Point the stick to aim   hold A for power   B to step away',
         ready: 'Press X to line up a shot',
-        walk: 'Run to your ball (stick or d-pad, A to jump)',
+        walk: 'Drive to your ball (stick or d-pad, A to jump)',
       },
       touch: {
         swing: '',
         address: '',
         ready: 'Drag back from anywhere to aim, let go to hit',
-        walk: 'Run to your ball with ◀ ▶ and JUMP',
+        walk: 'Drive to your ball with ◀ ▶ and JUMP',
       },
     }[this.controls.device];
 
     let text = hints.walk;
+    if (this.mode === 'hopIn' || this.mode === 'hopOut') text = '';
     if (this.state === 'address') text = this.charging ? hints.swing : hints.address;
     else if (this.drag) text = 'Let go to hit';
     else if (this.canHitBall()) text = hints.ready;
