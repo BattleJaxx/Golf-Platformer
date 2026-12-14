@@ -22,6 +22,8 @@ Keyboard and mouse, a controller, and touch screens all work. The hints at the b
 | Stop lining up | E or Esc | B (Circle) | |
 | Slingshot shot (next to the ball) | Click, drag back, let go | | Drag back from anywhere, let go |
 | Restart the hole | R | Back (Share) | ↺ button |
+| Back to the menu | Esc | Start (Options) | ☰ button |
+| Sound on/off (menu) | M | | Tap "Sound" |
 
 A controller shows up once you press any button on it, which is a browser rule.
 
@@ -29,13 +31,18 @@ Hitting the ball into a pit costs a penalty stroke and puts it back where it was
 
 The orange gate blocks the hole until you hit the red target with your ball.
 
+Your best score for each hole is saved in your browser and shown on the menu.
+
 ## How the code is laid out
 
 | File | What it does |
 | --- | --- |
 | `index.html` | The web page. Loads the files below in order. |
 | `src/main.js` | Starts Phaser: screen size, gravity, which scenes to run. |
-| `src/BootScene.js` | Loads the art and Tiled levels, then starts the game. |
+| `src/BootScene.js` | Loads the art and Tiled levels, then shows the menu. |
+| `src/MenuScene.js` | Title screen and level select, with each hole's best score. |
+| `src/Save.js` | Saves best scores and the sound setting in the browser. |
+| `src/Sfx.js` | Sound effects, made in code for now (swing, bounce, cup, switch...). |
 | `src/assets.js` | The list of art files, and the golfer's animation rows and frame counts. |
 | `src/LevelData.js` | Reads a Tiled map or a text map into one shape the game builds from. |
 | `src/levels.js` | The list of levels: a Tiled file each, plus a text map backup. `#` ground, `/` `\` and `a`-`d` slopes, `P` player, `B` ball, `H` hole, `S` switch target, `D` door. |

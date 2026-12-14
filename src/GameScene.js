@@ -71,6 +71,7 @@ class GameScene extends Phaser.Scene {
     this.restTimer = 0;
     this.swingTimer = 0;
 
+    this.sfx = new Sfx(this);
     this.cameras.main.setBackgroundColor(COLORS.sky);
     this.createBackground();
     this.buildLevel();
@@ -208,6 +209,7 @@ class GameScene extends Phaser.Scene {
       if (first.setFrame && first.texture.key === 'switch') first.setFrame(1);
       else first.setFillStyle(COLORS.switchOn);
       this.tweens.add({ targets: sw.parts, scale: 1.4, duration: 120, yoyo: true });
+      this.sfx.play('switch');
       this.openDoors();
     }
   }
@@ -218,6 +220,7 @@ class GameScene extends Phaser.Scene {
     if (doors.length === 0) return;
     this.flashMessage('Switch hit! The gate is open');
     this.cameras.main.shake(150, 0.004);
+    this.sfx.play('door');
     for (const door of doors) {
       this.matter.world.remove(door.body); // stop blocking straight away
       this.tweens.add({ targets: door, alpha: 0, scaleX: 0.2, duration: 400, onComplete: () => door.destroy() });
@@ -350,6 +353,15 @@ class GameScene extends Phaser.Scene {
       }
     };
     this.matter.world.on('collisionstart', check);
+    this.matter.world.on('collisionstart', (event) => {
+      // A clack when the ball lands or hits a wall. Louder for harder hits.
+      for (const pair of event.pairs) {
+        if (pair.bodyA.parent !== this.ball.body && pair.bodyB.parent !== this.ball.body) continue;
+        const v = this.ball.body.velocity;
+        const speed = Math.hypot(v.x, v.y) / PER_FRAME;
+        if (speed > 60) this.sfx.play('bounce', Math.min(speed / 600, 1));
+      }
+    });
     this.matter.world.on('collisionactive', check);
   }
 
@@ -361,6 +373,7 @@ class GameScene extends Phaser.Scene {
 
   hitBall(power) {
     const speed = power * TUNING.maxShotPower * PER_FRAME;
+    this.sfx.play('swing', power);
     this.ball.setStatic(false);
     this.ball.setVelocity(Math.cos(this.aimAngle) * speed, Math.sin(this.aimAngle) * speed);
     this.ballResting = false;
@@ -383,7 +396,12 @@ class GameScene extends Phaser.Scene {
       this.restartHole();
       return;
     }
+    if (input.menu && this.state !== 'address') {
+      this.goToMenu();
+      return;
+    }
     if (this.state === 'won') {
+      if (input.confirm) this.nextLevelOrReplay();
       this.animatePlayer(dt);
       return;
     }
@@ -405,10 +423,24 @@ class GameScene extends Phaser.Scene {
     this.scene.restart({ levelIndex: this.levelIndex });
   }
 
+  goToMenu() {
+    this.scene.start('MenuScene', { levelIndex: this.levelIndex });
+  }
+
+  hasNextLevel() {
+    return this.levelIndex + 1 < LEVELS.length;
+  }
+
+  nextLevelOrReplay() {
+    if (this.hasNextLevel()) this.scene.restart({ levelIndex: this.levelIndex + 1 });
+    else this.restartHole();
+  }
+
   updateWalking(input) {
     const speed = input.moveX * TUNING.playerSpeed * PER_FRAME;
 
     if (input.jump && this.playerOnGround) {
+      this.sfx.play('jump');
       this.player.setVelocity(speed, -TUNING.playerJump * PER_FRAME);
     } else if (this.playerOnGround) {
       // Run along the ground, following its slope up or down instead of flying off the top.
@@ -500,6 +532,7 @@ class GameScene extends Phaser.Scene {
       this.ballResting = true;
       this.followCamera(this.player);
       this.flashMessage('Out of bounds! +1 stroke');
+      this.sfx.play('out');
       this.updateHud();
     }
     if (this.player.y > this.worldHeight + 40) {
@@ -519,14 +552,39 @@ class GameScene extends Phaser.Scene {
     const names = { '-3': 'Albatross!', '-2': 'Eagle!', '-1': 'Birdie!', 0: 'Par', 1: 'Bogey', 2: 'Double bogey' };
     const name = this.strokes === 1 ? 'Hole in one!' : names[diff] || (diff > 0 ? `+${diff}` : `${diff}`);
 
+    this.sfx.play('cup');
+    const best = Save.getBest(this.levelIndex);
+    const newBest = Save.recordScore(this.levelIndex, this.strokes);
+    const bestLine = newBest ? (best === null ? 'First clear!' : `New best! (was ${best})`) : `Best: ${best}`;
+
     const { width, height } = this.scale;
-    this.add.rectangle(width / 2, height / 2, 420, 170, 0x000000, 0.7).setScrollFactor(0).setDepth(20);
-    this.add.text(width / 2, height / 2 - 30, name, { fontSize: '40px', color: '#ffd23f', fontStyle: 'bold' })
-      .setOrigin(0.5).setScrollFactor(0).setDepth(21);
-    this.add.text(width / 2, height / 2 + 25,
-      `${this.strokes} ${this.strokes === 1 ? 'stroke' : 'strokes'} (par ${this.level.par})\n${this.restartHint()} to play again`,
-      { fontSize: '20px', color: '#ffffff', align: 'center' })
-      .setOrigin(0.5).setScrollFactor(0).setDepth(21);
+    const ui = (obj) => obj.setScrollFactor(0).setDepth(21);
+    ui(this.add.rectangle(width / 2, height / 2 + 10, 460, 290, 0x000000, 0.75)).setDepth(20);
+    ui(this.add.text(width / 2, height / 2 - 85, name, { fontSize: '40px', color: '#ffd23f', fontStyle: 'bold' }).setOrigin(0.5));
+    ui(this.add.text(width / 2, height / 2 - 35,
+      `${this.strokes} ${this.strokes === 1 ? 'stroke' : 'strokes'} (par ${this.level.par})\n${bestLine}`,
+      { fontSize: '20px', color: '#ffffff', align: 'center' }).setOrigin(0.5));
+
+    // Buttons you can click or tap. The keys for them are shown on each one.
+    const device = this.controls.device;
+    const keys = {
+      keyboard: { go: 'Space', again: 'R', menu: 'Esc' },
+      gamepad: { go: 'A', again: 'Back', menu: 'Start' },
+      touch: { go: '', again: '', menu: '' },
+    }[device];
+    const label = (text, key) => (key ? `${text} (${key})` : text);
+    const buttons = [
+      [this.hasNextLevel() ? label('Next hole', keys.go) : label('Play again', keys.go), () => this.nextLevelOrReplay()],
+      ...(this.hasNextLevel() ? [[label('Play again', keys.again), () => this.restartHole()]] : []),
+      [label('Menu', keys.menu), () => this.goToMenu()],
+    ];
+    buttons.forEach(([text, action], i) => {
+      const y = height / 2 + 30 + i * 40;
+      const box = ui(this.add.rectangle(width / 2, y, 260, 34, 0xffffff, 0.15).setStrokeStyle(2, 0xffffff, 0.6));
+      ui(this.add.text(width / 2, y, text, { fontSize: '18px', color: '#ffffff' }).setOrigin(0.5));
+      box.setInteractive({ useHandCursor: true }).on('pointerdown', action);
+      box.isTouchButton = true;
+    });
   }
 
   followCamera(target) {
@@ -578,13 +636,6 @@ class GameScene extends Phaser.Scene {
 
   updateHud() {
     this.hud.setText(`${this.level.name}   Par ${this.level.par}   Strokes ${this.strokes}`);
-  }
-
-  restartHint() {
-    const device = this.controls.device;
-    if (device === 'gamepad') return 'Press BACK';
-    if (device === 'touch') return 'Tap ↺';
-    return 'Press R';
   }
 
   updatePrompt() {

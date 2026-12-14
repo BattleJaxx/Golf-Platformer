@@ -23,7 +23,7 @@ const config = {
       debug: false,        // set to true to see the collision shapes
     },
   },
-  scene: [BootScene, GameScene], // BootScene loads the files, then starts GameScene
+  scene: [BootScene, MenuScene, GameScene], // BootScene loads the files, then shows the menu
 };
 
 const game = new Phaser.Game(config);

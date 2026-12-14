@@ -34,7 +34,7 @@ class BootScene extends Phaser.Scene {
 
   create() {
     this.createAnimations();
-    this.scene.start('GameScene', { levelIndex: 0 });
+    this.scene.start('MenuScene');
   }
 
   createAnimations() {
