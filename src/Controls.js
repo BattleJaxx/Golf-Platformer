@@ -10,6 +10,7 @@ const PAD = {
   X: 2,      // (Square)   line up a shot
   Y: 3,      // (Triangle) line up a shot
   BACK: 8,   // (Share)    restart the hole
+  START: 9,  // (Options)  back to the menu
   LEFT: 14,  // d-pad
   RIGHT: 15, // d-pad
 };
@@ -17,7 +18,7 @@ const PAD = {
 class Controls {
   constructor(scene) {
     this.scene = scene;
-    this.keys = scene.input.keyboard.addKeys('W,A,D,UP,LEFT,RIGHT,SPACE,E,ESC,R');
+    this.keys = scene.input.keyboard.addKeys('W,A,D,UP,LEFT,RIGHT,SPACE,ENTER,E,ESC,R');
     this.padWasDown = {};
     this.touch = { left: false, right: false, jumpQueued: false };
 
@@ -46,6 +47,8 @@ class Controls {
       aimTurn: 0,         // -1 or 1 to turn the aim arrow
       aimAngle: null,     // set when the controller stick points somewhere
       restart: false,
+      menu: false,        // pressed this frame (Esc, or Start)
+      confirm: false,     // pressed this frame (Space, Enter, or A)
     };
 
     // ----- Keyboard -----
@@ -60,7 +63,10 @@ class Controls {
     state.swingHeld = k.SPACE.isDown;
     state.swingReleased = Phaser.Input.Keyboard.JustUp(k.SPACE);
     state.lineUp = JustDown(k.E);
-    state.stepAway = JustDown(k.ESC);
+    const esc = JustDown(k.ESC);
+    state.stepAway = esc;
+    state.menu = esc;
+    state.confirm = space || JustDown(k.ENTER);
     state.restart = JustDown(k.R);
 
     // ----- Controller -----
@@ -89,6 +95,8 @@ class Controls {
       state.lineUp = state.lineUp || this.padPressed(pad, PAD.X) || this.padPressed(pad, PAD.Y);
       state.stepAway = state.stepAway || this.padPressed(pad, PAD.B);
       state.restart = state.restart || this.padPressed(pad, PAD.BACK);
+      state.menu = state.menu || this.padPressed(pad, PAD.START);
+      state.confirm = state.confirm || aPressed;
 
       if (pad.buttons.some((b) => b.pressed) || Math.hypot(stickX, stickY) > 0.4) this.device = 'gamepad';
       this.rememberPad(pad);
@@ -138,6 +146,7 @@ class Controls {
     this.makeButton(190, y, '▶', (down) => { this.touch.right = down; });
     this.makeButton(width - 80, y, 'JUMP', (down) => { if (down) this.touch.jumpQueued = true; });
     this.makeButton(width - 40, 40, '↺', (down) => { if (down) this.scene.restartHole(); }, 26);
+    this.makeButton(width - 100, 40, '☰', (down) => { if (down) this.scene.goToMenu(); }, 26);
   }
 
   makeButton(x, y, label, onChange, radius = 46) {
