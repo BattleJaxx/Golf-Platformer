@@ -3,8 +3,26 @@
 
 const TILE = 32;
 
+// Matter physics measures speed in pixels per frame (1/60 of a second).
+// TUNING below uses pixels per second, which is easier to think about, so we convert.
+const PER_FRAME = 1 / 60;
+
+// Collision groups: the golfer and the ball both hit the level, but never each other.
+const CATEGORY = { level: 0x0001, player: 0x0002, ball: 0x0004 };
+
+// Slope shapes, as corner points inside one 32x32 tile (0,0 is the top-left corner).
+const SLOPES = {
+  up45:      [[0, 32], [32, 32], [32, 0]],            // rises to the right, 45°
+  down45:    [[0, 0], [0, 32], [32, 32]],             // falls to the right, 45°
+  up22low:   [[0, 32], [32, 32], [32, 16]],           // rises to the right, 22.5°, bottom half
+  up22high:  [[0, 16], [0, 32], [32, 32], [32, 0]],   // rises to the right, 22.5°, top half
+  down22high:[[0, 0], [0, 32], [32, 32], [32, 16]],   // falls to the right, 22.5°, top half
+  down22low: [[0, 16], [0, 32], [32, 32]],            // falls to the right, 22.5°, bottom half
+};
+
 // Tweak these numbers to change how the game feels.
 const TUNING = {
+  gravity: 900,           // pixels per second, each second (set in main.js as 0.9)
   playerSpeed: 220,       // run speed, pixels per second
   playerJump: 460,        // jump strength
   ballRadius: 7,
@@ -61,10 +79,7 @@ class GameScene extends Phaser.Scene {
     this.createInput();
     this.createHud();
 
-    this.physics.add.collider(this.player, this.solids);
-    this.physics.add.collider(this.ball, this.solids);
-    this.physics.add.collider(this.player, this.doors);
-    this.physics.add.collider(this.ball, this.doors);
+    this.watchContacts();
 
     this.cameras.main.setBounds(0, 0, this.worldWidth, this.worldHeight);
     this.cameras.main.startFollow(this.player, true, 0.1, 0.1);
@@ -89,27 +104,18 @@ class GameScene extends Phaser.Scene {
     this.worldWidth = level.width * TILE;
     this.worldHeight = level.height * TILE;
     // The top of the level is a ceiling, so the ball can't fly over doors. The bottom is open (out of bounds).
-    this.physics.world.setBounds(0, 0, this.worldWidth, this.worldHeight + 2000);
-    this.solids = [];
-    this.doors = this.physics.add.staticGroup();
+    // Walls on the left, right and top. No floor, so the ball can fall out of bounds.
+    this.matter.world.setBounds(0, 0, this.worldWidth, this.worldHeight + 2000, 64, true, true, true, false);
+    this.doors = [];
     this.switches = [];
 
     // Draw the Tiled layers if there is tile art. Otherwise the blocks below are drawn as grey boxes.
     this.tileArt = this.drawTileLayers();
 
-    for (let row = 0; row < level.height; row++) {
-      // Join neighbouring solid tiles in a row into one long block.
-      // This stops the ball catching on the seams between tiles.
-      let runStart = -1;
-      for (let col = 0; col <= level.width; col++) {
-        const solid = col < level.width && level.solid[row][col];
-        if (solid && runStart === -1) runStart = col;
-        if (!solid && runStart !== -1) {
-          this.addSolid(runStart, row, col - runStart);
-          runStart = -1;
-        }
-      }
-    }
+    // Join solid tiles into as few big blocks as possible.
+    // Fewer joins means the ball and golfer don't catch on the seams between tiles.
+    for (const block of mergeSolidTiles(level.solid)) this.addSolid(block.col, block.row, block.width, block.height);
+    for (const slope of level.slopes) this.addSlope(slope.col, slope.row, slope.shape);
 
     const centre = (cell) => ({ x: cell.col * TILE + TILE / 2, y: cell.row * TILE + TILE / 2 });
     this.playerStart = centre(level.player);
@@ -135,13 +141,24 @@ class GameScene extends Phaser.Scene {
     return true;
   }
 
-  addSolid(col, row, length) {
-    const w = length * TILE;
-    const block = this.add.rectangle(col * TILE + w / 2, row * TILE + TILE / 2, w, TILE, COLORS.ground);
+  addSolid(col, row, widthInTiles, heightInTiles) {
+    const w = widthInTiles * TILE;
+    const h = heightInTiles * TILE;
+    const block = this.add.rectangle(col * TILE + w / 2, row * TILE + h / 2, w, h, COLORS.ground);
     block.setStrokeStyle(2, COLORS.groundEdge);
     block.setVisible(!this.tileArt); // with tile art the block still collides, it just isn't drawn
-    this.physics.add.existing(block, true); // true = static, it never moves
-    this.solids.push(block);
+    this.matter.add.gameObject(block, levelBodyOptions()); // static: it never moves
+  }
+
+  addSlope(col, row, shape) {
+    const points = SLOPES[shape].map(([x, y]) => ({ x: col * TILE + x, y: row * TILE + y }));
+    const Matter = Phaser.Physics.Matter.Matter;
+    const centre = Matter.Vertices.centre(points);
+    this.matter.add.fromVertices(centre.x, centre.y, [points], levelBodyOptions());
+    if (!this.tileArt) {
+      this.add.graphics().fillStyle(COLORS.ground).fillPoints(points, true)
+        .lineStyle(2, COLORS.groundEdge).strokePoints(points, true);
+    }
   }
 
   addHole(x, y) {
@@ -179,7 +196,8 @@ class GameScene extends Phaser.Scene {
     const door = this.add.rectangle(x + TILE / 2, y + TILE / 2, TILE, TILE, COLORS.door);
     door.setStrokeStyle(2, COLORS.doorEdge);
     door.setVisible(!this.doorLayer);
-    this.doors.add(door);
+    this.matter.add.gameObject(door, levelBodyOptions());
+    this.doors.push(door);
   }
 
   checkSwitches() {
@@ -195,12 +213,13 @@ class GameScene extends Phaser.Scene {
   }
 
   openDoors() {
-    const doors = this.doors.getChildren().slice();
+    const doors = this.doors;
+    this.doors = [];
     if (doors.length === 0) return;
     this.flashMessage('Switch hit! The gate is open');
     this.cameras.main.shake(150, 0.004);
     for (const door of doors) {
-      door.body.enable = false; // stop blocking straight away
+      this.matter.world.remove(door.body); // stop blocking straight away
       this.tweens.add({ targets: door, alpha: 0, scaleX: 0.2, duration: 400, onComplete: () => door.destroy() });
     }
     if (this.doorLayer) this.tweens.add({ targets: this.doorLayer, alpha: 0, duration: 400 });
@@ -208,35 +227,43 @@ class GameScene extends Phaser.Scene {
 
   createPlayer() {
     const start = this.playerStart;
+    // The golfer's body is a 20x30 box with rounded corners, so it slides over bumps and up ramps.
+    const bodyOptions = {
+      shape: { type: 'rectangle', width: 20, height: 30 },
+      chamfer: { radius: 6 },
+      friction: 0,
+      frictionAir: 0,
+      collisionFilter: { category: CATEGORY.player, mask: CATEGORY.level },
+    };
     if (this.textures.exists('golfer')) {
-      // 48x48 frames with a 20x30 body standing at the bottom middle of the frame.
-      this.player = this.add.sprite(start.x, start.y - 9, 'golfer', 0);
-      this.physics.add.existing(this.player);
-      this.player.body.setSize(20, 30).setOffset(14, 18);
+      // 48x48 frames, feet on the bottom row: the body's centre is 15 pixels above the feet.
+      this.player = this.add.sprite(start.x, start.y, 'golfer', 0);
+      this.matter.add.gameObject(this.player, bodyOptions);
+      this.player.setOrigin(0.5, (48 - 15) / 48);
     } else {
       this.player = this.add.rectangle(start.x, start.y, 20, 30, COLORS.player);
-      this.physics.add.existing(this.player);
+      this.matter.add.gameObject(this.player, bodyOptions);
     }
+    this.player.setFixedRotation(); // never tip over
     this.player.setDepth(5);
-    this.player.body.setCollideWorldBounds(true);
-    this.player.body.setMaxVelocityY(900);
     this.lastSafeSpot = { x: this.player.x, y: this.player.y };
   }
 
   // Picks the golfer's animation. Does nothing for the grey box.
   animatePlayer(dt) {
     if (!this.player.anims) return;
-    const body = this.player.body;
+    const velocity = this.player.body.velocity;
+    const moving = Math.abs(velocity.x) > 0.2;
     if (this.state === 'address' || this.drag) this.player.setFlipX(this.ball.x < this.player.x);
-    else if (body.velocity.x !== 0) this.player.setFlipX(body.velocity.x < 0);
+    else if (moving) this.player.setFlipX(velocity.x < 0);
 
     this.swingTimer = Math.max(0, this.swingTimer - dt);
     let anim = 'idle';
     if (this.state === 'won') anim = 'celebrate';
     else if (this.swingTimer > 0) anim = 'swing';
     else if (this.state === 'address' || this.drag) anim = 'address';
-    else if (!body.blocked.down) anim = body.velocity.y < 0 ? 'jump' : 'fall';
-    else if (body.velocity.x !== 0) anim = 'run';
+    else if (!this.playerOnGround) anim = velocity.y < 0 ? 'jump' : 'fall';
+    else if (moving) anim = 'run';
 
     const key = `golfer-${anim}`;
     if (this.anims.exists(key)) this.player.play(key, true);
@@ -246,18 +273,19 @@ class GameScene extends Phaser.Scene {
     const r = TUNING.ballRadius;
     if (this.textures.exists('ball')) {
       this.ball = this.add.image(this.ballStart.x, this.ballStart.y, 'ball');
-      this.physics.add.existing(this.ball);
-      this.ball.body.setCircle(r, this.ball.width / 2 - r, this.ball.height / 2 - r);
     } else {
       this.ball = this.add.circle(this.ballStart.x, this.ballStart.y, r, COLORS.ball);
       this.ball.setStrokeStyle(1, 0x999999);
-      this.physics.add.existing(this.ball);
-      this.ball.body.setCircle(r);
     }
+    this.matter.add.gameObject(this.ball, {
+      shape: { type: 'circle', radius: r },
+      restitution: TUNING.ballBounce,
+      friction: 0.02,     // a little grip, so it spins as it rolls
+      frictionAir: 0,
+      collisionFilter: { category: CATEGORY.ball, mask: CATEGORY.level },
+    });
     this.ball.setDepth(6);
-    this.ball.body.setBounce(TUNING.ballBounce);
-    this.ball.body.setCollideWorldBounds(true);
-    this.ball.body.setMaxVelocity(1400, 1400);
+    this.ball.setStatic(true); // a resting ball is pinned in place until it's hit
     this.ballResting = true;
     this.lastBallSpot = { ...this.ballStart };
 
@@ -294,15 +322,47 @@ class GameScene extends Phaser.Scene {
     });
   }
 
+  // Every physics step, work out whether the golfer and ball are standing on something,
+  // and which way the ground they're on is facing (flat, or tilted on a slope).
+  watchContacts() {
+    this.matter.world.on('beforeupdate', () => {
+      this.playerOnGround = false;
+      this.ballOnGround = false;
+      this.groundNormal = { x: 0, y: -1 };
+    });
+    const check = (event) => {
+      for (const pair of event.pairs) {
+        const a = pair.bodyA.parent;
+        const b = pair.bodyB.parent;
+        const n = pair.collision.normal; // points from body B towards body A
+        for (const [body, who] of [[this.player.body, 'player'], [this.ball.body, 'ball']]) {
+          if (a !== body && b !== body) continue;
+          // The normal pointing from the ground towards us. Mostly upwards means we're standing on it.
+          const up = a === body ? { x: n.x, y: n.y } : { x: -n.x, y: -n.y };
+          if (up.y > -0.5) continue;
+          if (who === 'player') {
+            this.playerOnGround = true;
+            this.groundNormal = up;
+          } else {
+            this.ballOnGround = true;
+          }
+        }
+      }
+    };
+    this.matter.world.on('collisionstart', check);
+    this.matter.world.on('collisionactive', check);
+  }
+
   canHitBall() {
-    const feet = this.player.body.center;
+    const feet = this.player.body.position;
     const distance = Phaser.Math.Distance.Between(feet.x, feet.y, this.ball.x, this.ball.y);
-    return this.ballResting && distance <= TUNING.reach && this.player.body.blocked.down;
+    return this.ballResting && distance <= TUNING.reach && this.playerOnGround;
   }
 
   hitBall(power) {
-    const speed = power * TUNING.maxShotPower;
-    this.ball.body.setVelocity(Math.cos(this.aimAngle) * speed, Math.sin(this.aimAngle) * speed);
+    const speed = power * TUNING.maxShotPower * PER_FRAME;
+    this.ball.setStatic(false);
+    this.ball.setVelocity(Math.cos(this.aimAngle) * speed, Math.sin(this.aimAngle) * speed);
     this.ballResting = false;
     this.restTimer = 0;
     this.charging = false;
@@ -346,24 +406,31 @@ class GameScene extends Phaser.Scene {
   }
 
   updateWalking(input) {
-    const body = this.player.body;
-    body.setVelocityX(input.moveX * TUNING.playerSpeed);
+    const speed = input.moveX * TUNING.playerSpeed * PER_FRAME;
 
-    if (input.jump && body.blocked.down) body.setVelocityY(-TUNING.playerJump);
+    if (input.jump && this.playerOnGround) {
+      this.player.setVelocity(speed, -TUNING.playerJump * PER_FRAME);
+    } else if (this.playerOnGround) {
+      // Run along the ground, following its slope up or down instead of flying off the top.
+      const n = this.groundNormal;
+      this.player.setVelocity(-n.y * speed, n.x * speed);
+    } else {
+      this.player.setVelocityX(speed);
+    }
 
-    if (body.blocked.down) this.lastSafeSpot = { x: this.player.x, y: this.player.y };
+    if (this.playerOnGround) this.lastSafeSpot = { x: this.player.x, y: this.player.y };
 
     // Press E (or X on a controller) next to the ball to line up a shot.
     if (input.lineUp && this.canHitBall()) {
       this.state = 'address';
-      body.setVelocityX(0);
+      this.player.setVelocity(0, 0);
       const facingRight = this.ball.x >= this.player.x;
       this.aimAngle = facingRight ? -Math.PI / 4 : (-3 * Math.PI) / 4;
     }
   }
 
   updateAddress(input, dt) {
-    this.player.body.setVelocityX(0);
+    if (this.playerOnGround) this.player.setVelocity(0, 0);
 
     if (input.lineUp || input.stepAway) {
       this.state = 'play';
@@ -395,29 +462,30 @@ class GameScene extends Phaser.Scene {
 
   updateBall(dt) {
     if (this.ballResting) return;
-    const body = this.ball.body;
+    const v = this.ball.body.velocity;
+    const speed = Math.hypot(v.x, v.y) / PER_FRAME; // pixels per second
 
-    if (body.blocked.down) {
-      // Rolling friction on the ground.
-      body.velocity.x *= Math.pow(TUNING.rollKeepPerSecond, dt);
-      const brake = TUNING.rollBrake * dt;
-      body.velocity.x = Math.abs(body.velocity.x) <= brake ? 0 : body.velocity.x - Math.sign(body.velocity.x) * brake;
-      if (Math.abs(body.velocity.y) < 30) body.velocity.y = 0;
+    if (this.ballOnGround && speed > 0) {
+      // Rolling friction on the ground. Gravity still pulls it down slopes, so it keeps rolling downhill.
+      const slowed = Math.max(0, speed * Math.pow(TUNING.rollKeepPerSecond, dt) - TUNING.rollBrake * dt);
+      this.ball.setVelocity(v.x * slowed / speed, v.y * slowed / speed);
     }
 
     // In the cup and slow enough? It's in!
     if (this.holeZone && Phaser.Geom.Rectangle.Contains(this.holeZone, this.ball.x, this.ball.y) &&
-        body.speed < 400) {
+        speed < 400) {
       this.sinkBall();
       return;
     }
 
     // Count how long the ball has been nearly still. After a moment it's at rest.
-    if (body.blocked.down && Math.abs(body.velocity.x) < 12) this.restTimer += dt;
+    if (this.ballOnGround && speed < 12) this.restTimer += dt;
     else this.restTimer = 0;
 
     if (this.restTimer > 0.25) {
-      body.setVelocity(0, 0);
+      this.ball.setVelocity(0, 0);
+      this.ball.setAngularVelocity(0);
+      this.ball.setStatic(true);
       this.ballResting = true;
       this.lastBallSpot = { x: this.ball.x, y: this.ball.y };
       this.followCamera(this.player);
@@ -427,22 +495,23 @@ class GameScene extends Phaser.Scene {
   checkOutOfBounds() {
     if (this.ball.y > this.worldHeight + 40) {
       this.strokes += 1; // penalty stroke
-      this.ball.body.reset(this.lastBallSpot.x, this.lastBallSpot.y);
+      this.ball.setStatic(true);
+      this.ball.setPosition(this.lastBallSpot.x, this.lastBallSpot.y);
       this.ballResting = true;
       this.followCamera(this.player);
       this.flashMessage('Out of bounds! +1 stroke');
       this.updateHud();
     }
     if (this.player.y > this.worldHeight + 40) {
-      this.player.body.reset(this.lastSafeSpot.x, this.lastSafeSpot.y - 4);
+      this.player.setPosition(this.lastSafeSpot.x, this.lastSafeSpot.y - 4);
+      this.player.setVelocity(0, 0);
     }
   }
 
   sinkBall() {
     this.state = 'won';
-    this.ball.body.setVelocity(0, 0);
-    this.ball.body.setAllowGravity(false);
-    this.player.body.setVelocity(0, 0);
+    this.ball.setStatic(true);
+    this.player.setVelocity(0, 0);
     this.aimGraphics.clear();
     this.prompt.setText('');
 
@@ -481,7 +550,7 @@ class GameScene extends Phaser.Scene {
     const speed = power * TUNING.maxShotPower;
     const vx = Math.cos(this.aimAngle) * speed;
     const vy = Math.sin(this.aimAngle) * speed;
-    const gravity = this.physics.world.gravity.y;
+    const gravity = TUNING.gravity;
     g.fillStyle(COLORS.aim, 0.9);
     for (let i = 1; i <= 12; i++) {
       const t = i * 0.05;
@@ -489,8 +558,8 @@ class GameScene extends Phaser.Scene {
     }
 
     // Power meter above the player.
-    const x = this.player.body.center.x - 30;
-    const y = this.player.body.center.y - 40;
+    const x = this.player.body.position.x - 30;
+    const y = this.player.body.position.y - 40;
     g.fillStyle(0x000000, 0.6);
     g.fillRect(x, y, 60, 8);
     g.fillStyle(power > 0.85 ? 0xff4d4d : 0xffd23f, 1);
@@ -553,4 +622,36 @@ class GameScene extends Phaser.Scene {
     this.message.setText(text);
     this.time.delayedCall(1800, () => this.message.setText(''));
   }
+}
+
+// Options shared by every piece of the level that doesn't move.
+function levelBodyOptions() {
+  return { isStatic: true, friction: 0.6, restitution: 0, collisionFilter: { category: CATEGORY.level } };
+}
+
+// Turns a grid of solid tiles into big rectangles: first join tiles along each row,
+// then stack rows that line up exactly. Returns [{ col, row, width, height }] in tiles.
+function mergeSolidTiles(solid) {
+  const rows = solid.length;
+  const used = solid.map((line) => line.map(() => false));
+  const blocks = [];
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < solid[row].length; col++) {
+      if (!solid[row][col] || used[row][col]) continue;
+      let width = 0;
+      while (col + width < solid[row].length && solid[row][col + width] && !used[row][col + width]) width++;
+      let height = 1;
+      const rowFits = (r) => {
+        for (let c = col; c < col + width; c++) if (!solid[r][c] || used[r][c]) return false;
+        // Only stack if the row below is the same length, so no ledge gets hidden inside a block.
+        const leftEdge = col === 0 || !solid[r][col - 1] || used[r][col - 1];
+        const rightEdge = col + width >= solid[r].length || !solid[r][col + width];
+        return leftEdge && rightEdge;
+      };
+      while (row + height < rows && rowFits(row + height)) height++;
+      for (let r = row; r < row + height; r++) for (let c = col; c < col + width; c++) used[r][c] = true;
+      blocks.push({ col, row, width, height });
+    }
+  }
+  return blocks;
 }
