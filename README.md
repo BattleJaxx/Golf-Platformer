@@ -7,20 +7,26 @@ A 2D browser platformer where you run and jump to your golf ball and line up the
 1. Download or clone this repository.
 2. Double-click `index.html`. It opens in your browser and nothing needs installing.
 
-## Controls (keyboard and mouse for now)
+## Controls
 
-| Action | Keys |
-| --- | --- |
-| Run | A / D or ← / → |
-| Jump | Space, W or ↑ |
-| Line up a shot (next to the ball) | E |
-| Aim | ← / → while lined up |
-| Swing | Hold Space to start the power meter, let go to hit |
-| Stop lining up | E or Esc |
-| Mouse shot (next to the ball) | Click, drag back like a slingshot, let go |
-| Restart the hole | R |
+Keyboard and mouse, a controller, and touch screens all work. The hints at the bottom of the screen change to match whatever you used last.
+
+| Action | Keyboard / mouse | Controller | Touch |
+| --- | --- | --- | --- |
+| Run | A / D or ← / → | Left stick or d-pad | ◀ ▶ buttons |
+| Jump | Space, W or ↑ | A (Cross) | JUMP button |
+| Line up a shot (next to the ball) | E | X or Y (Square or Triangle) | |
+| Aim | ← / → while lined up | Point the left stick | |
+| Swing | Hold Space for the power meter, let go to hit | Hold A, let go to hit | |
+| Stop lining up | E or Esc | B (Circle) | |
+| Slingshot shot (next to the ball) | Click, drag back, let go | | Drag back from anywhere, let go |
+| Restart the hole | R | Back (Share) | ↺ button |
+
+A controller shows up once you press any button on it, which is a browser rule.
 
 Hitting the ball into a pit costs a penalty stroke and puts it back where it was.
+
+The orange gate blocks the hole until you hit the red target with your ball.
 
 ## How the code is laid out
 
@@ -28,7 +34,8 @@ Hitting the ball into a pit costs a penalty stroke and puts it back where it was
 | --- | --- |
 | `index.html` | The web page. Loads the files below in order. |
 | `src/main.js` | Starts Phaser: screen size, gravity, which scene to run. |
-| `src/levels.js` | The levels, drawn as text. `#` is ground, `P` player, `B` ball, `H` hole. |
+| `src/levels.js` | The levels, drawn as text. `#` ground, `P` player, `B` ball, `H` hole, `S` switch target, `D` door. |
+| `src/Controls.js` | Reads keyboard, controller and touch, and turns them into actions like "jump" or "aim". |
 | `src/GameScene.js` | All the gameplay: movement, aiming, the ball, scoring. |
 | `lib/` | The [Phaser](https://phaser.io) game framework (v4.3.0, MIT licence). |
 

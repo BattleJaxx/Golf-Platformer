@@ -11,6 +11,10 @@ const config = {
     mode: Phaser.Scale.FIT,          // shrink or grow to fit the browser window
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
+  input: {
+    gamepad: true,      // turn on controller support
+    activePointers: 3,  // allow a few fingers at once on touch screens
+  },
   physics: {
     default: 'arcade',
     arcade: {

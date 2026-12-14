@@ -27,6 +27,10 @@ const COLORS = {
   hole: 0x1d1d1d,
   flag: 0xffd23f,
   aim: 0xffffff,
+  door: 0xb5651d,
+  doorEdge: 0x7a4012,
+  switchOff: 0xe23b3b,
+  switchOn: 0x3bd16f,
 };
 
 class GameScene extends Phaser.Scene {
@@ -57,6 +61,8 @@ class GameScene extends Phaser.Scene {
 
     this.physics.add.collider(this.player, this.solids);
     this.physics.add.collider(this.ball, this.solids);
+    this.physics.add.collider(this.player, this.doors);
+    this.physics.add.collider(this.ball, this.doors);
 
     this.cameras.main.setBounds(0, 0, this.worldWidth, this.worldHeight);
     this.cameras.main.startFollow(this.player, true, 0.1, 0.1);
@@ -69,8 +75,11 @@ class GameScene extends Phaser.Scene {
     const map = this.level.map;
     this.worldWidth = map[0].length * TILE;
     this.worldHeight = map.length * TILE;
-    this.physics.world.setBounds(0, -2000, this.worldWidth, this.worldHeight + 4000);
+    // The top of the level is a ceiling, so the ball can't fly over doors. The bottom is open (out of bounds).
+    this.physics.world.setBounds(0, 0, this.worldWidth, this.worldHeight + 2000);
     this.solids = [];
+    this.doors = this.physics.add.staticGroup();
+    this.switches = [];
 
     for (let row = 0; row < map.length; row++) {
       // Join neighbouring '#' tiles in a row into one long block.
@@ -88,6 +97,8 @@ class GameScene extends Phaser.Scene {
         if (ch === 'P') this.playerStart = { x: x + TILE / 2, y: y + TILE / 2 };
         if (ch === 'B') this.ballStart = { x: x + TILE / 2, y: y + TILE - TUNING.ballRadius };
         if (ch === 'H') this.addHole(x, y);
+        if (ch === 'S') this.addSwitch(x, y);
+        if (ch === 'D') this.addDoor(x, y);
       }
     }
   }
@@ -107,6 +118,40 @@ class GameScene extends Phaser.Scene {
     this.add.rectangle(x + TILE / 2, y - 48, 3, 96, 0xdddddd);
     this.add.triangle(x + TILE / 2 + 2, y - 96, 0, 0, 30, 10, 0, 20, COLORS.flag).setOrigin(0, 0);
     this.holeZone = new Phaser.Geom.Rectangle(x + 4, y + 8, TILE - 8, TILE - 8);
+  }
+
+  addSwitch(x, y) {
+    // A round target floating in the air. The ball flies through it and flips it on.
+    const target = this.add.circle(x + TILE / 2, y + TILE / 2, 13, COLORS.switchOff).setStrokeStyle(4, 0xffffff);
+    const centre = this.add.circle(x + TILE / 2, y + TILE / 2, 4, 0xffffff);
+    this.switches.push({ target, centre, on: false, area: new Phaser.Geom.Circle(x + TILE / 2, y + TILE / 2, 13 + TUNING.ballRadius) });
+  }
+
+  addDoor(x, y) {
+    const door = this.add.rectangle(x + TILE / 2, y + TILE / 2, TILE, TILE, COLORS.door);
+    door.setStrokeStyle(2, COLORS.doorEdge);
+    this.doors.add(door);
+  }
+
+  checkSwitches() {
+    for (const sw of this.switches) {
+      if (sw.on || !Phaser.Geom.Circle.Contains(sw.area, this.ball.x, this.ball.y)) continue;
+      sw.on = true;
+      sw.target.setFillStyle(COLORS.switchOn);
+      this.tweens.add({ targets: [sw.target, sw.centre], scale: 1.4, duration: 120, yoyo: true });
+      this.openDoors();
+    }
+  }
+
+  openDoors() {
+    const doors = this.doors.getChildren().slice();
+    if (doors.length === 0) return;
+    this.flashMessage('Switch hit! The gate is open');
+    this.cameras.main.shake(150, 0.004);
+    for (const door of doors) {
+      door.body.enable = false; // stop blocking straight away
+      this.tweens.add({ targets: door, alpha: 0, scaleX: 0.2, duration: 400, onComplete: () => door.destroy() });
+    }
   }
 
   createPlayer() {
@@ -135,15 +180,17 @@ class GameScene extends Phaser.Scene {
   // ---------- Controls ----------
 
   createInput() {
-    this.keys = this.input.keyboard.addKeys('W,A,D,UP,LEFT,RIGHT,SPACE,E,ESC,R');
+    this.controls = new Controls(this);
 
-    this.input.on('pointerdown', (pointer) => {
-      if (this.state === 'won' || !this.canHitBall()) return;
-      this.drag = { startX: pointer.x, startY: pointer.y, power: 0 };
+    // Mouse and touch shots: drag back from anywhere on the screen, like a slingshot.
+    this.input.on('pointerdown', (pointer, over) => {
+      if (over.some((obj) => obj.isTouchButton)) return; // that touch was on a button
+      if (this.drag || this.state === 'won' || !this.canHitBall()) return;
+      this.drag = { pointerId: pointer.id, startX: pointer.x, startY: pointer.y, power: 0 };
     });
 
     this.input.on('pointermove', (pointer) => {
-      if (!this.drag) return;
+      if (!this.drag || pointer.id !== this.drag.pointerId) return;
       // Pull back like a slingshot: the ball goes the opposite way to your drag.
       const dx = this.drag.startX - pointer.x;
       const dy = this.drag.startY - pointer.y;
@@ -152,8 +199,8 @@ class GameScene extends Phaser.Scene {
       this.drag.power = Math.min(length / TUNING.dragForFullPower, 1);
     });
 
-    this.input.on('pointerup', () => {
-      if (!this.drag) return;
+    this.input.on('pointerup', (pointer) => {
+      if (!this.drag || pointer.id !== this.drag.pointerId) return;
       const power = this.drag.power;
       this.drag = null;
       if (power > 0.05 && this.canHitBall()) this.hitBall(power);
@@ -181,16 +228,18 @@ class GameScene extends Phaser.Scene {
 
   update(time, deltaMs) {
     const dt = deltaMs / 1000;
+    const input = this.controls.read();
 
-    if (Phaser.Input.Keyboard.JustDown(this.keys.R)) {
-      this.scene.restart({ levelIndex: this.levelIndex });
+    if (input.restart) {
+      this.restartHole();
       return;
     }
     if (this.state === 'won') return;
 
-    if (this.state === 'address') this.updateAddress(dt);
-    else this.updateWalking();
+    if (this.state === 'address') this.updateAddress(input, dt);
+    else this.updateWalking(input);
 
+    this.checkSwitches();
     this.updateBall(dt);
     if (this.state === 'won') return;
     this.checkOutOfBounds();
@@ -198,24 +247,20 @@ class GameScene extends Phaser.Scene {
     this.updatePrompt();
   }
 
-  updateWalking() {
+  restartHole() {
+    this.scene.restart({ levelIndex: this.levelIndex });
+  }
+
+  updateWalking(input) {
     const body = this.player.body;
-    const left = this.keys.LEFT.isDown || this.keys.A.isDown;
-    const right = this.keys.RIGHT.isDown || this.keys.D.isDown;
-    const jump = Phaser.Input.Keyboard.JustDown(this.keys.SPACE) ||
-      Phaser.Input.Keyboard.JustDown(this.keys.UP) ||
-      Phaser.Input.Keyboard.JustDown(this.keys.W);
+    body.setVelocityX(input.moveX * TUNING.playerSpeed);
 
-    if (left) body.setVelocityX(-TUNING.playerSpeed);
-    else if (right) body.setVelocityX(TUNING.playerSpeed);
-    else body.setVelocityX(0);
-
-    if (jump && body.blocked.down) body.setVelocityY(-TUNING.playerJump);
+    if (input.jump && body.blocked.down) body.setVelocityY(-TUNING.playerJump);
 
     if (body.blocked.down) this.lastSafeSpot = { x: this.player.x, y: this.player.y };
 
-    // Press E next to the ball to line up a shot with the keyboard.
-    if (Phaser.Input.Keyboard.JustDown(this.keys.E) && this.canHitBall()) {
+    // Press E (or X on a controller) next to the ball to line up a shot.
+    if (input.lineUp && this.canHitBall()) {
       this.state = 'address';
       body.setVelocityX(0);
       const facingRight = this.ball.x >= this.player.x;
@@ -223,28 +268,28 @@ class GameScene extends Phaser.Scene {
     }
   }
 
-  updateAddress(dt) {
+  updateAddress(input, dt) {
     this.player.body.setVelocityX(0);
 
-    if (Phaser.Input.Keyboard.JustDown(this.keys.E) || Phaser.Input.Keyboard.JustDown(this.keys.ESC)) {
+    if (input.lineUp || input.stepAway) {
       this.state = 'play';
       this.charging = false;
       return;
     }
 
-    // Left/right turn the aim. Turning "left" always swings the arrow anticlockwise on screen.
-    if (this.keys.LEFT.isDown || this.keys.A.isDown) this.aimAngle -= TUNING.aimTurnSpeed * dt;
-    if (this.keys.RIGHT.isDown || this.keys.D.isDown) this.aimAngle += TUNING.aimTurnSpeed * dt;
+    // Left/right turn the aim arrow, or point the controller stick where you want to hit.
+    if (input.aimAngle !== null) this.aimAngle = input.aimAngle;
+    else this.aimAngle += input.aimTurn * TUNING.aimTurnSpeed * dt;
     this.aimAngle = Phaser.Math.Clamp(this.aimAngle, -Math.PI, 0); // only aim upwards or flat
 
-    // Hold Space to start the power meter. It swings up and down; let go to swing the club.
-    if (Phaser.Input.Keyboard.JustDown(this.keys.SPACE)) {
+    // Hold Space (or A) to start the power meter. It swings up and down; let go to swing the club.
+    if (input.swingPressed) {
       this.charging = true;
       this.meterTime = 0;
     }
     if (this.charging) {
       this.meterTime += dt;
-      if (Phaser.Input.Keyboard.JustUp(this.keys.SPACE)) this.hitBall(this.meterPower());
+      if (input.swingReleased || !input.swingHeld) this.hitBall(this.meterPower());
     }
   }
 
@@ -316,7 +361,7 @@ class GameScene extends Phaser.Scene {
     this.add.text(width / 2, height / 2 - 30, name, { fontSize: '40px', color: '#ffd23f', fontStyle: 'bold' })
       .setOrigin(0.5).setScrollFactor(0).setDepth(21);
     this.add.text(width / 2, height / 2 + 25,
-      `${this.strokes} strokes (par ${this.level.par})\nPress R to play again`,
+      `${this.strokes} strokes (par ${this.level.par})\n${this.restartHint()} to play again`,
       { fontSize: '20px', color: '#ffffff', align: 'center' })
       .setOrigin(0.5).setScrollFactor(0).setDepth(21);
   }
@@ -372,17 +417,41 @@ class GameScene extends Phaser.Scene {
     this.hud.setText(`${this.level.name}   Par ${this.level.par}   Strokes ${this.strokes}`);
   }
 
+  restartHint() {
+    const device = this.controls.device;
+    if (device === 'gamepad') return 'Press BACK';
+    if (device === 'touch') return 'Tap ↺';
+    return 'Press R';
+  }
+
   updatePrompt() {
-    let text = '';
-    if (this.state === 'address') {
-      text = this.charging ? 'Let go of SPACE to swing!' : '←/→ aim   hold SPACE for power   E to step away';
-    } else if (this.canHitBall()) {
-      text = 'Press E to line up a shot, or click and drag back to aim with the mouse';
-    } else if (!this.ballResting) {
-      text = 'Watch it go...';
-    } else {
-      text = 'Run to your ball (A/D or ←/→, jump with SPACE/W/↑)';
-    }
+    // Hints for whichever device was used last.
+    const hints = {
+      keyboard: {
+        swing: 'Let go of SPACE to swing!',
+        address: '←/→ aim   hold SPACE for power   E to step away',
+        ready: 'Press E to line up a shot, or click and drag back to aim with the mouse',
+        walk: 'Run to your ball (A/D or ←/→, jump with SPACE/W/↑)',
+      },
+      gamepad: {
+        swing: 'Let go of A to swing!',
+        address: 'Point the stick to aim   hold A for power   B to step away',
+        ready: 'Press X to line up a shot',
+        walk: 'Run to your ball (stick or d-pad, A to jump)',
+      },
+      touch: {
+        swing: '',
+        address: '',
+        ready: 'Drag back from anywhere to aim, let go to hit',
+        walk: 'Run to your ball with ◀ ▶ and JUMP',
+      },
+    }[this.controls.device];
+
+    let text = hints.walk;
+    if (this.state === 'address') text = this.charging ? hints.swing : hints.address;
+    else if (this.drag) text = 'Let go to hit';
+    else if (this.canHitBall()) text = hints.ready;
+    else if (!this.ballResting) text = 'Watch it go...';
     this.prompt.setText(text);
   }
 
