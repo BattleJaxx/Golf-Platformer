@@ -17,10 +17,10 @@ const config = {
     activePointers: 3,  // allow a few fingers at once on touch screens
   },
   physics: {
-    default: 'arcade',
-    arcade: {
-      gravity: { y: 900 },
-      debug: false, // set to true to see the collision boxes
+    default: 'matter', // Matter physics handles slopes, ramps and angled bounces
+    matter: {
+      gravity: { y: 0.9 }, // about 900 pixels per second, each second
+      debug: false,        // set to true to see the collision shapes
     },
   },
   scene: [BootScene, GameScene], // BootScene loads the files, then starts GameScene

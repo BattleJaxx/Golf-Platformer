@@ -38,18 +38,18 @@ The orange gate blocks the hole until you hit the red target with your ball.
 | `src/BootScene.js` | Loads the art and Tiled levels, then starts the game. |
 | `src/assets.js` | The list of art files, and the golfer's animation rows and frame counts. |
 | `src/LevelData.js` | Reads a Tiled map or a text map into one shape the game builds from. |
-| `src/levels.js` | The list of levels: a Tiled file each, plus a text map backup. `#` ground, `P` player, `B` ball, `H` hole, `S` switch target, `D` door. |
+| `src/levels.js` | The list of levels: a Tiled file each, plus a text map backup. `#` ground, `/` `\` and `a`-`d` slopes, `P` player, `B` ball, `H` hole, `S` switch target, `D` door. |
 | `src/Controls.js` | Reads keyboard, controller and touch, and turns them into actions like "jump" or "aim". |
 | `src/GameScene.js` | All the gameplay: movement, aiming, the ball, scoring. |
 | `levels/` | Tiled maps (JSON). Open `level-01.json` in Tiled to see how one is set up. |
 | `assets/` | Art. `assets/tiles/tiles.png` is a placeholder tileset to paint over. |
-| `lib/` | The [Phaser](https://phaser.io) game framework (v4.3.0, MIT licence). |
+| `lib/` | The [Phaser](https://phaser.io) game framework (v4.3.0, MIT licence), using its Matter physics for slopes and bounces. |
 
 ## Easy things to try
 
 - Change the numbers in `TUNING` at the top of `src/GameScene.js` (jump height, ball bounce, shot power) and refresh the page.
 - Edit the map in `src/levels.js` to move platforms or the hole. Keep every row the same length.
-- Set `debug: true` in `src/main.js` to see the collision boxes.
+- Set `debug: true` in `src/main.js` to see the collision shapes.
 
 ## Adding art
 
