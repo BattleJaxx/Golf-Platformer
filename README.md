@@ -4,8 +4,9 @@ A 2D browser platformer where you run and jump to your golf ball and line up the
 
 ## Play it
 
-1. Download or clone this repository.
-2. Double-click `index.html`. It opens in your browser and nothing needs installing.
+Play the latest version at **https://battlejaxx.github.io/Golf-Platformer/**. It updates a minute or two after each merge.
+
+You can also double-click `index.html`, but browsers block loading art files that way, so you get the grey box version.
 
 ## Controls
 
@@ -33,10 +34,15 @@ The orange gate blocks the hole until you hit the red target with your ball.
 | File | What it does |
 | --- | --- |
 | `index.html` | The web page. Loads the files below in order. |
-| `src/main.js` | Starts Phaser: screen size, gravity, which scene to run. |
-| `src/levels.js` | The levels, drawn as text. `#` ground, `P` player, `B` ball, `H` hole, `S` switch target, `D` door. |
+| `src/main.js` | Starts Phaser: screen size, gravity, which scenes to run. |
+| `src/BootScene.js` | Loads the art and Tiled levels, then starts the game. |
+| `src/assets.js` | The list of art files, and the golfer's animation rows and frame counts. |
+| `src/LevelData.js` | Reads a Tiled map or a text map into one shape the game builds from. |
+| `src/levels.js` | The list of levels: a Tiled file each, plus a text map backup. `#` ground, `P` player, `B` ball, `H` hole, `S` switch target, `D` door. |
 | `src/Controls.js` | Reads keyboard, controller and touch, and turns them into actions like "jump" or "aim". |
 | `src/GameScene.js` | All the gameplay: movement, aiming, the ball, scoring. |
+| `levels/` | Tiled maps (JSON). Open `level-01.json` in Tiled to see how one is set up. |
+| `assets/` | Art. `assets/tiles/tiles.png` is a placeholder tileset to paint over. |
 | `lib/` | The [Phaser](https://phaser.io) game framework (v4.3.0, MIT licence). |
 
 ## Easy things to try
@@ -44,3 +50,7 @@ The orange gate blocks the hole until you hit the red target with your ball.
 - Change the numbers in `TUNING` at the top of `src/GameScene.js` (jump height, ball bounce, shot power) and refresh the page.
 - Edit the map in `src/levels.js` to move platforms or the hole. Keep every row the same length.
 - Set `debug: true` in `src/main.js` to see the collision boxes.
+
+## Adding art
+
+Follow the art and level spec. Drop a file in with the right name and it appears in the game. Anything missing is drawn as a grey box. If your golfer's animations have different frame counts, change `GOLFER_ANIMS` in `src/assets.js`.

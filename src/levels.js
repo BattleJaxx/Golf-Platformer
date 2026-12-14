@@ -10,10 +10,13 @@
 //   D  a door tile. Solid until a switch is hit
 //
 // Any gap that goes all the way to the bottom is out of bounds.
-// Later on, levels will come from the Tiled editor instead of text like this.
+//
+// A level can also point at a Tiled map with `file`. The text map is then only used
+// if the Tiled file can't be loaded.
 
 const LEVELS = [
   {
+    file: 'levels/level-01.json',
     name: 'Grey Box 1',
     par: 4,
     map: [
