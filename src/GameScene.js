@@ -43,7 +43,7 @@ class GameScene extends Phaser.Scene {
   }
 
   create() {
-    this.level = LEVELS[this.levelIndex];
+    this.level = readLevel(this, this.levelIndex);
     this.strokes = 0;
     this.state = 'play'; // 'play' (walking), 'address' (lining up with keys), 'won'
     this.aimAngle = -Math.PI / 4;
@@ -51,8 +51,10 @@ class GameScene extends Phaser.Scene {
     this.charging = false;
     this.drag = null; // mouse drag in progress
     this.restTimer = 0;
+    this.swingTimer = 0;
 
     this.cameras.main.setBackgroundColor(COLORS.sky);
+    this.createBackground();
     this.buildLevel();
     this.createPlayer();
     this.createBall();
@@ -71,65 +73,112 @@ class GameScene extends Phaser.Scene {
 
   // ---------- Building the level ----------
 
+  createBackground() {
+    const { width, height } = this.scale;
+    if (this.textures.exists('bg-sky')) {
+      this.add.image(0, 0, 'bg-sky').setOrigin(0).setScrollFactor(0).setDisplaySize(width, height).setDepth(-10);
+    }
+    if (this.textures.exists('bg-hills')) {
+      // Scrolls slower than the level, which makes it look far away.
+      this.hills = this.add.tileSprite(0, 0, width, height, 'bg-hills').setOrigin(0).setScrollFactor(0).setDepth(-9);
+    }
+  }
+
   buildLevel() {
-    const map = this.level.map;
-    this.worldWidth = map[0].length * TILE;
-    this.worldHeight = map.length * TILE;
+    const level = this.level;
+    this.worldWidth = level.width * TILE;
+    this.worldHeight = level.height * TILE;
     // The top of the level is a ceiling, so the ball can't fly over doors. The bottom is open (out of bounds).
     this.physics.world.setBounds(0, 0, this.worldWidth, this.worldHeight + 2000);
     this.solids = [];
     this.doors = this.physics.add.staticGroup();
     this.switches = [];
 
-    for (let row = 0; row < map.length; row++) {
-      // Join neighbouring '#' tiles in a row into one long block.
+    // Draw the Tiled layers if there is tile art. Otherwise the blocks below are drawn as grey boxes.
+    this.tileArt = this.drawTileLayers();
+
+    for (let row = 0; row < level.height; row++) {
+      // Join neighbouring solid tiles in a row into one long block.
       // This stops the ball catching on the seams between tiles.
       let runStart = -1;
-      for (let col = 0; col <= map[row].length; col++) {
-        const ch = map[row][col];
-        if (ch === '#' && runStart === -1) runStart = col;
-        if (ch !== '#' && runStart !== -1) {
+      for (let col = 0; col <= level.width; col++) {
+        const solid = col < level.width && level.solid[row][col];
+        if (solid && runStart === -1) runStart = col;
+        if (!solid && runStart !== -1) {
           this.addSolid(runStart, row, col - runStart);
           runStart = -1;
         }
-        const x = col * TILE;
-        const y = row * TILE;
-        if (ch === 'P') this.playerStart = { x: x + TILE / 2, y: y + TILE / 2 };
-        if (ch === 'B') this.ballStart = { x: x + TILE / 2, y: y + TILE - TUNING.ballRadius };
-        if (ch === 'H') this.addHole(x, y);
-        if (ch === 'S') this.addSwitch(x, y);
-        if (ch === 'D') this.addDoor(x, y);
       }
     }
+
+    const centre = (cell) => ({ x: cell.col * TILE + TILE / 2, y: cell.row * TILE + TILE / 2 });
+    this.playerStart = centre(level.player);
+    this.ballStart = { x: centre(level.ball).x, y: (level.ball.row + 1) * TILE - TUNING.ballRadius };
+    this.addHole(level.hole.col * TILE, level.hole.row * TILE);
+    for (const cell of level.switches) this.addSwitch(cell.col * TILE, cell.row * TILE);
+    for (const cell of level.doors) this.addDoor(cell.col * TILE, cell.row * TILE);
+  }
+
+  drawTileLayers() {
+    if (!this.level.tiledKey || !this.textures.exists('tiles')) return false;
+    const map = this.make.tilemap({ key: this.level.tiledKey });
+    const tilesetInfo = map.tilesets[0];
+    const tileset = tilesetInfo && map.addTilesetImage(tilesetInfo.name, 'tiles');
+    if (!tileset) {
+      console.warn('The Tiled map needs its tileset embedded (tick "Embed in map")');
+      return false;
+    }
+    for (const name of ['Ground', 'Decor']) {
+      if (map.getLayerIndex(name) !== null) map.createLayer(name, tileset, 0, 0);
+    }
+    if (map.getLayerIndex('Doors') !== null) this.doorLayer = map.createLayer('Doors', tileset, 0, 0);
+    return true;
   }
 
   addSolid(col, row, length) {
     const w = length * TILE;
     const block = this.add.rectangle(col * TILE + w / 2, row * TILE + TILE / 2, w, TILE, COLORS.ground);
     block.setStrokeStyle(2, COLORS.groundEdge);
+    block.setVisible(!this.tileArt); // with tile art the block still collides, it just isn't drawn
     this.physics.add.existing(block, true); // true = static, it never moves
     this.solids.push(block);
   }
 
   addHole(x, y) {
-    // The cup: a dark tile the ball drops into.
-    this.add.rectangle(x + TILE / 2, y + TILE / 2, TILE, TILE, COLORS.hole);
-    // The flag pole and flag.
-    this.add.rectangle(x + TILE / 2, y - 48, 3, 96, 0xdddddd);
-    this.add.triangle(x + TILE / 2 + 2, y - 96, 0, 0, 30, 10, 0, 20, COLORS.flag).setOrigin(0, 0);
+    if (!this.tileArt) {
+      // The cup: a dark tile the ball drops into. (With tile art, paint the cup tile on the Decor layer.)
+      this.add.rectangle(x + TILE / 2, y + TILE / 2, TILE, TILE, COLORS.hole);
+    }
+    if (this.textures.exists('flag')) {
+      const flag = this.add.sprite(x + TILE / 2, y, 'flag').setOrigin(0.5, 1);
+      if (this.anims.exists('flag-wave')) flag.play('flag-wave');
+    } else {
+      this.add.rectangle(x + TILE / 2, y - 48, 3, 96, 0xdddddd);
+      this.add.triangle(x + TILE / 2 + 2, y - 96, 0, 0, 30, 10, 0, 20, COLORS.flag).setOrigin(0, 0);
+    }
     this.holeZone = new Phaser.Geom.Rectangle(x + 4, y + 8, TILE - 8, TILE - 8);
   }
 
   addSwitch(x, y) {
-    // A round target floating in the air. The ball flies through it and flips it on.
-    const target = this.add.circle(x + TILE / 2, y + TILE / 2, 13, COLORS.switchOff).setStrokeStyle(4, 0xffffff);
-    const centre = this.add.circle(x + TILE / 2, y + TILE / 2, 4, 0xffffff);
-    this.switches.push({ target, centre, on: false, area: new Phaser.Geom.Circle(x + TILE / 2, y + TILE / 2, 13 + TUNING.ballRadius) });
+    // A target floating in the air. The ball flies through it and flips it on.
+    const cx = x + TILE / 2;
+    const cy = y + TILE / 2;
+    let parts;
+    if (this.textures.exists('switch')) {
+      parts = [this.add.sprite(cx, cy, 'switch', 0)];
+    } else {
+      parts = [
+        this.add.circle(cx, cy, 13, COLORS.switchOff).setStrokeStyle(4, 0xffffff),
+        this.add.circle(cx, cy, 4, 0xffffff),
+      ];
+    }
+    this.switches.push({ parts, on: false, area: new Phaser.Geom.Circle(cx, cy, 13 + TUNING.ballRadius) });
   }
 
   addDoor(x, y) {
     const door = this.add.rectangle(x + TILE / 2, y + TILE / 2, TILE, TILE, COLORS.door);
     door.setStrokeStyle(2, COLORS.doorEdge);
+    door.setVisible(!this.doorLayer);
     this.doors.add(door);
   }
 
@@ -137,8 +186,10 @@ class GameScene extends Phaser.Scene {
     for (const sw of this.switches) {
       if (sw.on || !Phaser.Geom.Circle.Contains(sw.area, this.ball.x, this.ball.y)) continue;
       sw.on = true;
-      sw.target.setFillStyle(COLORS.switchOn);
-      this.tweens.add({ targets: [sw.target, sw.centre], scale: 1.4, duration: 120, yoyo: true });
+      const first = sw.parts[0];
+      if (first.setFrame && first.texture.key === 'switch') first.setFrame(1);
+      else first.setFillStyle(COLORS.switchOn);
+      this.tweens.add({ targets: sw.parts, scale: 1.4, duration: 120, yoyo: true });
       this.openDoors();
     }
   }
@@ -152,29 +203,65 @@ class GameScene extends Phaser.Scene {
       door.body.enable = false; // stop blocking straight away
       this.tweens.add({ targets: door, alpha: 0, scaleX: 0.2, duration: 400, onComplete: () => door.destroy() });
     }
+    if (this.doorLayer) this.tweens.add({ targets: this.doorLayer, alpha: 0, duration: 400 });
   }
 
   createPlayer() {
-    this.player = this.add.rectangle(this.playerStart.x, this.playerStart.y, 20, 30, COLORS.player);
-    this.physics.add.existing(this.player);
+    const start = this.playerStart;
+    if (this.textures.exists('golfer')) {
+      // 48x48 frames with a 20x30 body standing at the bottom middle of the frame.
+      this.player = this.add.sprite(start.x, start.y - 9, 'golfer', 0);
+      this.physics.add.existing(this.player);
+      this.player.body.setSize(20, 30).setOffset(14, 18);
+    } else {
+      this.player = this.add.rectangle(start.x, start.y, 20, 30, COLORS.player);
+      this.physics.add.existing(this.player);
+    }
+    this.player.setDepth(5);
     this.player.body.setCollideWorldBounds(true);
     this.player.body.setMaxVelocityY(900);
-    this.lastSafeSpot = { ...this.playerStart };
+    this.lastSafeSpot = { x: this.player.x, y: this.player.y };
+  }
+
+  // Picks the golfer's animation. Does nothing for the grey box.
+  animatePlayer(dt) {
+    if (!this.player.anims) return;
+    const body = this.player.body;
+    if (this.state === 'address' || this.drag) this.player.setFlipX(this.ball.x < this.player.x);
+    else if (body.velocity.x !== 0) this.player.setFlipX(body.velocity.x < 0);
+
+    this.swingTimer = Math.max(0, this.swingTimer - dt);
+    let anim = 'idle';
+    if (this.state === 'won') anim = 'celebrate';
+    else if (this.swingTimer > 0) anim = 'swing';
+    else if (this.state === 'address' || this.drag) anim = 'address';
+    else if (!body.blocked.down) anim = body.velocity.y < 0 ? 'jump' : 'fall';
+    else if (body.velocity.x !== 0) anim = 'run';
+
+    const key = `golfer-${anim}`;
+    if (this.anims.exists(key)) this.player.play(key, true);
   }
 
   createBall() {
     const r = TUNING.ballRadius;
-    this.ball = this.add.circle(this.ballStart.x, this.ballStart.y, r, COLORS.ball);
-    this.ball.setStrokeStyle(1, 0x999999);
-    this.physics.add.existing(this.ball);
-    this.ball.body.setCircle(r);
+    if (this.textures.exists('ball')) {
+      this.ball = this.add.image(this.ballStart.x, this.ballStart.y, 'ball');
+      this.physics.add.existing(this.ball);
+      this.ball.body.setCircle(r, this.ball.width / 2 - r, this.ball.height / 2 - r);
+    } else {
+      this.ball = this.add.circle(this.ballStart.x, this.ballStart.y, r, COLORS.ball);
+      this.ball.setStrokeStyle(1, 0x999999);
+      this.physics.add.existing(this.ball);
+      this.ball.body.setCircle(r);
+    }
+    this.ball.setDepth(6);
     this.ball.body.setBounce(TUNING.ballBounce);
     this.ball.body.setCollideWorldBounds(true);
     this.ball.body.setMaxVelocity(1400, 1400);
     this.ballResting = true;
     this.lastBallSpot = { ...this.ballStart };
 
-    this.aimGraphics = this.add.graphics();
+    this.aimGraphics = this.add.graphics().setDepth(7);
   }
 
   // ---------- Controls ----------
@@ -208,7 +295,8 @@ class GameScene extends Phaser.Scene {
   }
 
   canHitBall() {
-    const distance = Phaser.Math.Distance.Between(this.player.x, this.player.y, this.ball.x, this.ball.y);
+    const feet = this.player.body.center;
+    const distance = Phaser.Math.Distance.Between(feet.x, feet.y, this.ball.x, this.ball.y);
     return this.ballResting && distance <= TUNING.reach && this.player.body.blocked.down;
   }
 
@@ -220,6 +308,7 @@ class GameScene extends Phaser.Scene {
     this.charging = false;
     this.strokes += 1;
     this.state = 'play';
+    this.swingTimer = 0.35;
     this.followCamera(this.ball);
     this.updateHud();
   }
@@ -234,7 +323,10 @@ class GameScene extends Phaser.Scene {
       this.restartHole();
       return;
     }
-    if (this.state === 'won') return;
+    if (this.state === 'won') {
+      this.animatePlayer(dt);
+      return;
+    }
 
     if (this.state === 'address') this.updateAddress(input, dt);
     else this.updateWalking(input);
@@ -245,6 +337,8 @@ class GameScene extends Phaser.Scene {
     this.checkOutOfBounds();
     this.drawAim();
     this.updatePrompt();
+    this.animatePlayer(dt);
+    if (this.hills) this.hills.tilePositionX = this.cameras.main.scrollX * 0.3;
   }
 
   restartHole() {
@@ -361,7 +455,7 @@ class GameScene extends Phaser.Scene {
     this.add.text(width / 2, height / 2 - 30, name, { fontSize: '40px', color: '#ffd23f', fontStyle: 'bold' })
       .setOrigin(0.5).setScrollFactor(0).setDepth(21);
     this.add.text(width / 2, height / 2 + 25,
-      `${this.strokes} strokes (par ${this.level.par})\n${this.restartHint()} to play again`,
+      `${this.strokes} ${this.strokes === 1 ? 'stroke' : 'strokes'} (par ${this.level.par})\n${this.restartHint()} to play again`,
       { fontSize: '20px', color: '#ffffff', align: 'center' })
       .setOrigin(0.5).setScrollFactor(0).setDepth(21);
   }
@@ -395,8 +489,8 @@ class GameScene extends Phaser.Scene {
     }
 
     // Power meter above the player.
-    const x = this.player.x - 30;
-    const y = this.player.y - 40;
+    const x = this.player.body.center.x - 30;
+    const y = this.player.body.center.y - 40;
     g.fillStyle(0x000000, 0.6);
     g.fillRect(x, y, 60, 8);
     g.fillStyle(power > 0.85 ? 0xff4d4d : 0xffd23f, 1);
